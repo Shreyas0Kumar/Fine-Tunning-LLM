@@ -1,136 +1,197 @@
-# ORACC LLaMA Fine-Tuning Project
+# ORACC-Assist: RAG + Fine-Tuning for Ancient Cuneiform
 
-This project fine-tunes the Meta-Llama-3.1-8B-Instruct model on the Open Richly Annotated Cuneiform Corpus (ORACC) to create a language model capable of understanding, translating, and generating ancient cuneiform texts.
+This project builds a **Retrieval-Augmented Generation (RAG) assistant** and fine-tuning pipeline for Akkadian and Sumerian texts, using the **Open Richly Annotated Cuneiform Corpus (ORACC)**.  
 
-## Project Overview
+It enables:
+- 📜 **Translation** of Akkadian / Sumerian passages  
+- 🏷 **Morphological tagging** (lemma, POS, features)  
+- 🔍 **Catalog search** of tablets mentioning rulers, gods, or names (e.g. *Sîn-iddinam*, *Hammurapi*)  
 
-The Open Richly Annotated Cuneiform Corpus (ORACC) brings together the work of several Assyriological projects to publish online editions of cuneiform texts. This project leverages this corpus to fine-tune LLaMA 3.1, enabling advanced NLP capabilities for Akkadian, Sumerian, and other ancient Mesopotamian languages.
+The system combines **LangChain + Hugging Face embeddings** for retrieval, **BM25** keyword search, and supports **LoRA (Low-Rank Adaptation)** fine-tuning for LLaMA-style models.\
 
-## Features
+![Dashboard Screenshot](assets/dashboard.png)
+*Figure: Chatbot UI.*
 
-- Dataset preparation from VRT (Corpus Workbench Vertical) files
-- Parameter-efficient fine-tuning using LoRA (Low-Rank Adaptation)
-- Instruction dataset creation for various cuneiform text tasks
-- Support for translation, analysis, and text completion
+---
 
-## Directory Structure
+## 🌍 Data Source
 
-```
+I use the **ORACC VRT corpora**, which is available here : [DATA](https://clarino.uib.no/comedi/editor/lb-2018071121):
+- `oracc_cams.vrt`
+- `oracc_dcclt.vrt`
+- `oracc_other.vrt`
+- `oracc_ribo.vrt`
+- `oracc_rinap.vrt`
+- `oracc_saao.vrt`
+
+Each file is tokenized and annotated (lemma, POS, metadata).  
+Our scripts parse these VRTs into Hugging Face datasets and build an index for retrieval.
+
+---
+
+## 📂 Project Structure
+
+```text
 FINE-TUNNING-LLM/
-├── oracc_files/                      # Raw ORACC VRT files
+├── app/
+│   ├── agent.py              # Main router (translation, morph, catalog)
+│   ├── chains.py             # Chains for translation/morph tagging
+│   ├── demo.py               # Gradio UI (ChatGPT-like chatbot)
+│   ├── rag_build.py          # Builds FAISS + BM25 index from HF dataset
+│   ├── tools.py              # Retriever utilities
+│
+├── configs/
+│   └── app.yaml              # Config for dataset/index paths & models
+│
+├── data_prep/
+│   └── vrt_to_docs.py        # Legacy utilities for parsing VRT files
+│
+├── eda/
+│   └── oracc_eda.py          # Exploratory analysis of VRT data
+│
+├── oracc_files/              # Raw VRT corpora (ignored in git, available on [https://clarino.uib.no/comedi/editor/lb-2018071121])
 │   ├── oracc_cams.vrt
 │   ├── oracc_dcclt.vrt
 │   ├── oracc_other.vrt
 │   ├── oracc_ribo.vrt
 │   ├── oracc_rinap.vrt
 │   └── oracc_saao.vrt
-├── processed_oracc/           # Processed dataset (created during execution)
-├── oracc_instructions/        # Instruction dataset (created during execution)
-├── fine_tuned_oracc_llama/    # Output directory for the fine-tuned model
-├── config.yaml                # Configuration file
-├── oracc-dataset-prep.py      # Dataset preparation script
-├── oracc-finetuning.py        # Main fine-tuning script
-├── peft-finetuning.py         # Alternative PEFT fine-tuning implementation
-├── llama-finetuning.py        # Base LLaMA fine-tuning script
-├── requirements.txt           # Python dependencies
-└── README.md                  # This file
-```
+│
+├── scripts/
+│   └── scan_all.py           # Sanity checker: scans VRT/dataset/index for terms
+│
+├── oracc-dataset-prep.py     # Streaming parser: VRT → JSONL → HF dataset
+├── requirements.txt          # Dependencies (frozen via pip freeze)
+└── README.md                 # This file
+````
 
-## Prerequisites
+---
 
-- Python 3.8+
-- PyTorch 2.0+
-- CUDA-compatible GPU with at least 16GB VRAM
-- Access to the Meta-Llama-3.1-8B-Instruct model on Hugging Face
-- Hugging Face account with appropriate access token
+## ⚡ Features
 
-## Installation
+* ✅ **Streaming VRT parser** (handles `{d}…`, subscripts, hyphens correctly)
+* ✅ **LangChain retriever** with BM25 + dense embeddings
+* ✅ **Chatbot UI** built with Gradio, styled like ChatGPT
+* ✅ **Search validation** with `scan_all.py` (VRT vs dataset vs index)
+* 🛠 **Planned**: LoRA adapter training for efficient fine-tuning
 
-1. Clone this repository:
+---
+
+## 🚀 Installation
+
+1. Clone this repo:
+
    ```bash
-   git clone https://github.com/yourusername/FINE-TUNNING-LLM.git
+   git clone https://github.com/Shreyas0Kumar/FINE-TUNNING-LLM.git
    cd FINE-TUNNING-LLM
    ```
 
 2. Create a virtual environment:
+
    ```bash
    python -m venv oracc-env
-   source oracc-env/bin/activate  # On Windows: oracc-env\Scripts\activate
+   source oracc-env/bin/activate  # Windows: oracc-env\Scripts\activate
    ```
 
 3. Install dependencies:
+
    ```bash
    pip install -r requirements.txt
    ```
+---
+## ⚙️ Configuration
+Paths and models are set in `configs/app.yaml`. Example:
+```yaml
+paths:
+  hf_dataset_dir: ./processed_oracc
+  index_dir: ./oracc_index
+retrieval:
+  embed_model: sentence-transformers/all-MiniLM-L6-v2
+```
+---
 
-4. Create a configuration file:
-   ```bash
-   cp config.yaml.example config.yaml
-   # Edit config.yaml with your Hugging Face token and settings
-   ```
+## 📊 Usage
 
-## Dataset Preparation
+### Dataset Prep
 
-1. Obtain the ORACC VRT files from [Clarino](https://clarino.uib.no/comedi/editor/lb-2018071121)
-2. Place the VRT files in the `data` directory
-3. Run the dataset preparation script:
-   ```bash
-   python oracc-dataset-prep.py
-   ```
+Parse VRT files into Hugging Face dataset:
 
-## Fine-Tuning
-
-1. Update the configuration file with your specific settings
-2. Run the fine-tuning script:
-   ```bash
-   python oracc-finetuning.py
-   ```
-
-## Usage
-
-After fine-tuning, you can use the model for:
-
-```python
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from peft import PeftModel
-
-# Load the model
-base_model = AutoModelForCausalLM.from_pretrained(
-    "meta-llama/Meta-Llama-3.1-8B-Instruct",
-    load_in_8bit=True,
-    device_map="auto"
-)
-model = PeftModel.from_pretrained(base_model, "./fine_tuned_oracc_llama")
-tokenizer = AutoTokenizer.from_pretrained("./fine_tuned_oracc_llama")
-
-# Example prompt
-prompt = "[INST] Translate the following Akkadian text to English: ana bēlīya qibīma umma Sîn-iddinam-ma [/INST]"
-
-# Generate text
-inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
-outputs = model.generate(
-    inputs["input_ids"],
-    max_length=200,
-    temperature=0.7,
-    do_sample=True
-)
-response = tokenizer.decode(outputs[0], skip_special_tokens=True)
-print(response)
+```bash
+python oracc-dataset-prep.py
 ```
 
-## Customization
+### Build Index
 
-- Modify `oracc-dataset-prep.py` to change how datasets are prepared
-- Adjust LoRA parameters in `config.yaml` for different fine-tuning behavior
-- Change training hyperparameters in `config.yaml` to match your GPU resources
+```bash
+python app/rag_build.py
+```
 
-## License
+### Sanity Check
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+```bash
+python scripts/scan_all.py "Hammurapi"
+python scripts/scan_all.py "Sîn-iddinam"
+```
 
-## Acknowledgements
+### Run Chatbot
 
-- [Open Richly Annotated Cuneiform Corpus (ORACC)](http://oracc.museum.upenn.edu/)
-- [Meta LLaMA Team](https://ai.meta.com/llama/)
-- [Hugging Face Transformers](https://huggingface.co/docs/transformers/index)
-- [PEFT Library](https://github.com/huggingface/peft)
+```bash
+python -m app.demo
+```
+
+---
+
+## 💡 Examples
+
+* `Translate: 1. a-na bē-lī-ia qibīma …`
+* `Morph tag: 1. lú-sipa …`
+* `Which tablets mention Sîn-iddinam?`
+
+---
+## 🗺️ Roadmap
+- LoRA adapter training + export
+- Better morphological formatting (code fences / tables)
+- Tablet filters (period, genre) in the UI
+- Dockerfile + Compose for one-command startup
+- Evaluation harness (precision/recall on name queries)
+- Optional regex/fuzzy search toggle
+
+---
+
+## 🤝 Collaboration & Improvements
+
+Contributions from Assyriologists, NLP researchers, and developers are highly encouraged — even small fixes (typos, docs) are welcome!
+
+We welcome contributions! Potential areas:
+
+* ⚡ Implement LoRA fine-tuning for LLaMA (faster, GPU-efficient)
+* 🧹 Improve morphological tagging outputs (better formatting)
+* 🎨 Enhance chatbot UI (filters, export results, multi-pane view)
+* 🔍 Expand catalog search (regex, fuzzy matching, semantic search)
+* 📦 Containerize with Docker for reproducibility
+
+Please open issues or PRs with ideas.
+
+---
+## 🛠️ Troubleshooting
+- **“Directory ./processed_oracc is neither a Dataset nor DatasetDict”**  
+  You saved to a subfolder. Re-run prep or point `hf_dataset_dir` to the exact folder you saved with `save_to_disk(...)`.
+
+- **`UnboundLocalError: docs` in `rag_build.py`**  
+  Use the unified Dataset branch (concat splits) before building `docs`.
+
+- **Deprecated `HuggingFaceEmbeddings` warning**  
+  `pip install -U langchain-huggingface` and import with  
+  `from langchain_huggingface import HuggingFaceEmbeddings`.
+
+- **Gradio output shape error (`didn't return enough output values`)**  
+  Ensure every `yield` from `chat_step` returns exactly 4 outputs: `[thinking, inp, inp, chat]`.
+---
+
+## 🙏 Acknowledgements
+
+* [ORACC](http://oracc.museum.upenn.edu/) – Open Richly Annotated Cuneiform Corpus
+* [Meta LLaMA](https://ai.meta.com/llama/) – base model
+* [Hugging Face Transformers](https://huggingface.co/docs/transformers/)
+* [LangChain](https://www.langchain.com/)
+* [PEFT](https://github.com/huggingface/peft)

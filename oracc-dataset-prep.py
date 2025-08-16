@@ -1,119 +1,113 @@
-import os
-import re
-import json
-from datasets import Dataset
+import os, json, re
+from typing import List
+
+TAG_LINE = re.compile(r'^\s*<[^>]+>\s*$')
+ATTR_RE  = re.compile(r'(\w+)="([^"]*)"')
+
+def _smart_join(tokens: List[str]) -> str:
+    # Attach these to the previous token
+    attach_prev = {"-", "—", "–", ")", "]", "}", ":", ";", ",", ".", "?", "!"}
+    # No space after openers
+    openers = {"(", "[", "{"}
+    out: List[str] = []
+    for tok in tokens:
+        if not out:
+            out.append(tok)
+            continue
+        if tok in attach_prev:
+            out[-1] = out[-1] + tok
+        elif out[-1] in openers:
+            out[-1] = out[-1] + tok
+        else:
+            out.append(" " + tok)
+    return "".join(out)
+
+def parse_vrt_file(file_path: str, jsonl_path: str):
+    """
+    Stream a VRT -> sentence JSONL records with metadata.
+    Each record: {"text": "...", "period": "...", "genre": "...", "language": "...", "corpus_file": "..."}
+    """
+    current_tokens: List[str] = []
+    current_meta = {"corpus_file": os.path.basename(file_path)}
+    total_lines = 0
+    emitted = 0
+
+    def flush_sentence():
+        nonlocal current_tokens, emitted
+        if not current_tokens:
+            return
+        text = _smart_join(current_tokens).strip()
+        if text:
+            rec = {"text": text, **current_meta}
+            out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            emitted += 1
+        current_tokens = []
+
+    with open(file_path, "r", encoding="utf-8", errors="replace") as f, \
+         open(jsonl_path, "w", encoding="utf-8") as out_f:
+
+        for total_lines, raw in enumerate(f, 1):
+            line = raw.rstrip("\n")
+
+            # Tag handling
+            if TAG_LINE.match(line):
+                # Update metadata on <text ...>
+                if line.startswith("<text"):
+                    for k, v in ATTR_RE.findall(line):
+                        current_meta[k] = v
+                    # conservative flush on <text> boundary
+                    flush_sentence()
+                # Sentence boundaries
+                if (line.startswith("</s")
+                    or line.startswith("<s")        # includes "<s>" and "<s ...>"
+                    or line.strip() == "<s/>"
+                    or line.startswith("</text")):
+                    flush_sentence()
+                continue
+
+            # Token row: prefer normalized form (col 1), else transliteration (col 0)
+            if "\t" in line:
+                fields = line.split("\t")
+                # Safely pick col 1 if it exists and isn't empty/placeholder; else col 0
+                tok = ""
+                if len(fields) > 1 and fields[1].strip() not in {"", "-", "x", "X"}:
+                    tok = fields[1].strip()
+                else:
+                    tok = fields[0].strip()
+            else:
+                tok = line.strip()
+
+            if tok:
+                current_tokens.append(tok)
+
+
+        # === EOF ===
+        flush_sentence()
+
+    print(f"[parse] {os.path.basename(file_path)}: lines={total_lines:,} sentences={emitted:,}")
+
+import glob
 import pandas as pd
+from datasets import Dataset
 
-def parse_vrt_file(file_path):
-    """
-    Parse a VRT file and extract text content.
-    
-    Args:
-        file_path: Path to the VRT file
-        
-    Returns:
-        List of dictionaries with extracted text and metadata
-    """
-    print(f"Parsing {file_path}...")
-    records = []
-    
-    with open(file_path, 'r', encoding='utf-8') as file:
-        content = file.read()
-        
-    # Split by document tags
-    doc_pattern = re.compile(r'<text(.*?)>(.*?)</text>', re.DOTALL)
-    doc_matches = doc_pattern.findall(content)
-    
-    for doc_attrs, doc_content in doc_matches:
-        # Extract document metadata
-        metadata = {}
-        attr_pattern = re.compile(r'(\w+)="([^"]*)"')
-        for attr, value in attr_pattern.findall(doc_attrs):
-            metadata[attr] = value
-        
-        # Extract sentences/lines
-        sentences = []
-        current_sentence = []
-        
-        for line in doc_content.strip().split('\n'):
-            line = line.strip()
-            if not line:
-                continue
-                
-            # Skip XML tags for sentences, paragraphs, etc.
-            if line.startswith('<') and line.endswith('>'):
-                # If we were building a sentence and hit a new tag, save the sentence
-                if current_sentence:
-                    sentences.append(' '.join(current_sentence))
-                    current_sentence = []
-                continue
-            
-            # If it's a token line (not a tag), add to current sentence
-            parts = line.split('\t')
-            if len(parts) >= 1:
-                # Take the first part as the token
-                token = parts[0]
-                # Skip if it's just a special character
-                if token and not token.startswith('<'):
-                    current_sentence.append(token)
-        
-        # Add the last sentence if there is one
-        if current_sentence:
-            sentences.append(' '.join(current_sentence))
-        
-        # Create a record
-        if sentences:
-            text = ' '.join(sentences)
-            record = {
-                'text': text,
-                **metadata
-            }
-            records.append(record)
-    
-    print(f"Extracted {len(records)} documents from {file_path}")
-    return records
+def process_vrt_dir(vrt_dir: str, out_dir: str):
+    os.makedirs(out_dir, exist_ok=True)
+    jsonl_files = []
+    for fp in glob.glob(os.path.join(vrt_dir, "*.vrt")):
+        base = os.path.splitext(os.path.basename(fp))[0]
+        jsonl = os.path.join(out_dir, f"{base}.jsonl")
+        parse_vrt_file(fp, jsonl)
+        jsonl_files.append(jsonl)
 
-def process_vrt_files(directory, output_dir="./processed_oracc"):
-    """
-    Process all VRT files in a directory and create a Hugging Face dataset.
-    
-    Args:
-        directory: Directory containing VRT files
-        output_dir: Directory to save the processed dataset
-    """
-    os.makedirs(output_dir, exist_ok=True)
-    
-    all_records = []
-    
-    # Process each VRT file
-    for filename in os.listdir(directory):
-        if filename.endswith('.vrt'):
-            file_path = os.path.join(directory, filename)
-            records = parse_vrt_file(file_path)
-            all_records.extend(records)
-    
-    print(f"Total extracted records: {len(all_records)}")
-    
-    # Create DataFrame
-    df = pd.DataFrame(all_records)
-    
-    # Create dataset
-    dataset = Dataset.from_pandas(df)
-    
-    # Split dataset
-    dataset_dict = dataset.train_test_split(test_size=0.1)
-    
-    # Save to disk
-    dataset_dict.save_to_disk(output_dir)
-    print(f"Dataset saved to {output_dir}")
-    
-    # Also save a sample as JSON for inspection
-    sample_size = min(10, len(all_records))
-    sample = all_records[:sample_size]
-    with open(os.path.join(output_dir, 'sample.json'), 'w', encoding='utf-8') as f:
-        json.dump(sample, f, indent=2, ensure_ascii=False)
-    
-    return dataset_dict
+    # Build HF dataset from all JSONLs (stream-friendly)
+    dfs = [pd.read_json(jf, lines=True) for jf in jsonl_files]
+    df = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame(columns=["text"])
+    ds = Dataset.from_pandas(df, preserve_index=False)
+    # Save a tiny sample for eyeballing
+    sample = df.sample(min(50, len(df)), random_state=42) if len(df) else df
+    sample.to_json(os.path.join(out_dir, "sample.json"), orient="records", force_ascii=False, lines=False, indent=2)
+    print(f"[build] records={len(df):,} → {out_dir}")
+    return ds
 
 def create_instruction_dataset(records, output_dir="./oracc_instructions"):
     """
@@ -187,12 +181,8 @@ def create_instruction_dataset(records, output_dir="./oracc_instructions"):
     return dataset_dict
 
 if __name__ == "__main__":
-    # Example usage:
-    # 1. Process VRT files
-    vrt_directory = "./oracc_files"  # Directory containing VRT files
-    dataset = process_vrt_files(vrt_directory, "./processed_oracc")
-    
-    # 2. Create instruction dataset from the processed records
-    create_instruction_dataset(dataset["train"], "./oracc_instructions")
-    
+    # Build the processed_oracc folder and HF dataset using the new streaming parser
+    ds = process_vrt_dir("./oracc_files", "./processed_oracc")
+    # Save HF dataset for rag_build.py
+    ds.save_to_disk("./processed_oracc")
     print("Dataset preparation completed!")

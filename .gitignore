@@ -48,8 +48,9 @@ checkpoint-*/
 runs/
 
 # Dataset files - raw and processed
-data/
+oracc_files/
 processed_oracc/
+oracc_index/
 oracc_instructions/
 *.vrt
 *.json
@@ -75,3 +76,6 @@ Thumbs.db
 # Large model files
 *.gguf
 *.safetensors
+
+# Local environment variables
+.env

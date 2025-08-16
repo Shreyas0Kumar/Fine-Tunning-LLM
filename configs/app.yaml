@@ -1,0 +1,14 @@
+# configs/app.yaml
+model:
+  base_id: "microsoft/Phi-3.5-mini-instruct"
+  lora_adapter_dir: ""  # your LoRA output dir
+  max_new_tokens: 128
+  temperature: 0.0
+
+paths:
+  hf_dataset_dir: "./processed_oracc"  # created by oracc-dataset-prep.py
+  index_dir: "./oracc_index"
+
+retrieval:
+  embed_model: "sentence-transformers/all-MiniLM-L6-v2"
+  top_k: 30
