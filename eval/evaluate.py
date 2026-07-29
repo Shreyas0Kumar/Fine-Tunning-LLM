@@ -52,20 +52,65 @@ def _read_jsonl(path: str, limit: Optional[int]) -> List[Dict]:
 # --------------------------------------------------------------------------- #
 # generation eval
 # --------------------------------------------------------------------------- #
+def _disable_broken_torchao_probe() -> None:
+    """Keep peft's torchao dispatcher from exploding on an outdated torchao.
+
+    ``peft.import_utils.is_torchao_available()`` *raises* ImportError when it finds
+    a torchao older than peft supports, instead of returning False -- and every
+    LoRA injection walks the torchao dispatcher on its way to the default one.
+    Colab preinstalls torchao 0.10.0 against a peft that wants >0.16, so loading an
+    adapter onto an unquantised base model dies there. (Training never hits it: the
+    bitsandbytes 4-bit dispatcher matches first and short-circuits the walk.)
+    We do not use torchao quantisation at all, so force the probe to report False.
+    """
+    import importlib
+
+    try:
+        from peft.import_utils import is_torchao_available
+    except Exception:
+        return
+    try:
+        is_torchao_available()
+        return  # torchao is absent or new enough -- leave peft alone
+    except ImportError as exc:
+        print(f"[eval] disabling peft's torchao integration: {exc}")
+
+    for mod_name in ("peft.import_utils", "peft.tuners.lora.torchao"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        if hasattr(mod, "is_torchao_available"):
+            mod.is_torchao_available = lambda: False
+
+
 def _load_model(base_id: str, adapter: Optional[str]):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     has_cuda = torch.cuda.is_available()
+    # bf16 tensor cores start at Ampere (sm_80); on Turing (T4) bf16 is emulated
+    # and roughly an order of magnitude slower, so use fp16 there. Same check as
+    # ``_detect_accelerator`` in train/finetune_lora.py.
+    if has_cuda:
+        try:
+            major = torch.cuda.get_device_capability(0)[0]
+        except Exception:
+            major = 8
+        dtype = torch.bfloat16 if major >= 8 else torch.float16
+    else:
+        dtype = torch.float32
+
     tok = AutoTokenizer.from_pretrained(base_id, use_fast=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(
         base_id,
-        torch_dtype=torch.bfloat16 if has_cuda else torch.float32,
+        torch_dtype=dtype,
         device_map="auto" if has_cuda else None,
     )
     if adapter:
+        _disable_broken_torchao_probe()
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, adapter)
     model.eval()
@@ -122,7 +167,15 @@ def run_generation(args) -> None:
     print(f"[eval] base: {report['base']}")
 
     if args.adapter and (args.compare or True):
+        # `del` alone leaves the weights resident until the GC happens to run --
+        # on a 16 GB T4 that risks OOM when the second copy loads.
+        import gc
+
+        import torch
         del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         model, tok = _load_model(base_id, args.adapter)
         preds_ft = _generate(model, tok, rows, args.max_new_tokens)
         report["finetuned"] = _score(args.task, rows, preds_ft)
