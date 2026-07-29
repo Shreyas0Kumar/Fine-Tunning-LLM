@@ -73,10 +73,21 @@ def _detect_accelerator(torch, allow_4bit: bool = True) -> dict:
             name = torch.cuda.get_device_name(0)
         except Exception:
             name = kind
+        # bf16 tensor cores only exist on Ampere (sm_80) and newer. On Turing
+        # (T4, sm_75) torch.cuda.is_bf16_supported() still reports True because
+        # bf16 is *emulated* — it runs, but off the tensor-core path, roughly an
+        # order of magnitude slower than fp16. Pick fp16 there instead.
+        try:
+            major = torch.cuda.get_device_capability(0)[0]
+        except Exception:
+            major = 8
+        use_bf16 = major >= 8
         return {
             "kind": kind, "device_name": name,
             "use_4bit": (kind == "cuda") and allow_4bit,
-            "dtype": torch.bfloat16, "device_map": "auto", "bf16": True,
+            "dtype": torch.bfloat16 if use_bf16 else torch.float16,
+            "device_map": "auto",
+            "bf16": use_bf16, "fp16": not use_bf16,
         }
 
     # No CUDA/ROCm device visible. Flag DirectML if present so the message is useful.
@@ -90,7 +101,7 @@ def _detect_accelerator(torch, allow_4bit: bool = True) -> dict:
               "is unreliable. Use WSL2 + ROCm or a cloud GPU. Falling back to CPU.")
     return {
         "kind": "cpu", "device_name": "cpu", "use_4bit": False,
-        "dtype": torch.float32, "device_map": None, "bf16": False,
+        "dtype": torch.float32, "device_map": None, "bf16": False, "fp16": False,
     }
 
 
@@ -151,7 +162,8 @@ def main() -> None:
         print(f"[train] SMOKE mode -> {base_id}")
 
     print(f"[train] base={base_id} | accelerator={plan['kind']} "
-          f"({plan['device_name']}) | 4bit={plan['use_4bit']}")
+          f"({plan['device_name']}) | 4bit={plan['use_4bit']} "
+          f"| precision={'bf16' if plan['bf16'] else 'fp16' if plan['fp16'] else 'fp32'}")
 
     # ---- tokenizer ----
     tok = AutoTokenizer.from_pretrained(base_id, use_fast=True)
@@ -166,7 +178,7 @@ def main() -> None:
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_compute_dtype=plan["dtype"],
         )
     model = AutoModelForCausalLM.from_pretrained(
         base_id,
@@ -236,6 +248,11 @@ def main() -> None:
         save_steps=tcfg["save_steps"],
         save_total_limit=2,
         bf16=plan["bf16"],
+        fp16=plan["fp16"],
+        # Examples vary from ~100 to >1000 tokens; batching similar lengths
+        # together cuts padded-token waste substantially.
+        group_by_length=True,
+        dataloader_num_workers=2,
         report_to="none",
         max_steps=8 if args.smoke else -1,
         eval_strategy="steps" if eval_tok is not None else "no",
