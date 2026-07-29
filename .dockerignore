@@ -1,0 +1,13 @@
+oracc-env/
+**/__pycache__/
+*.pyc
+.git/
+.github/
+.pytest_cache/
+.ruff_cache/
+outputs/
+results/
+.hf_cache/
+data/instructions/hf/
+*.md
+!README.md

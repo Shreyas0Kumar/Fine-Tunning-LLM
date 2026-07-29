@@ -1,0 +1,8 @@
+# Development / CI dependencies.
+# Intentionally lightweight: the pure-logic tests (parser, metrics, dataset,
+# telemetry) run without the heavy ML stack, so CI stays fast. App-integration
+# tests that need langchain/qdrant skip automatically when those aren't present.
+pytest>=8.0
+ruff>=0.6
+pyyaml>=6.0
+prometheus-client>=0.20

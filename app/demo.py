@@ -1,6 +1,13 @@
 import time
+
 import gradio as gr
+
+from . import telemetry
 from .agent import oracc_assist
+from .tools import load_cfg
+
+# Expose Prometheus metrics on startup (no-op if telemetry disabled / lib missing).
+telemetry.start_metrics_server(load_cfg())
 
 APP_TITLE = "ORACC-Assist"
 APP_TAGLINE = "Translate • Morphology • Catalog Search (RAG)"

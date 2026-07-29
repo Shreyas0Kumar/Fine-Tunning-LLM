@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: oracc-assist
+    static_configs:
+      # app running on the host (common case: model/GPU on host)
+      - targets: ["host.docker.internal:9108"]
+        labels: { location: host }
+      # app running as the compose `oracc-assist` service (--profile app)
+      - targets: ["oracc-assist:9108"]
+        labels: { location: container }

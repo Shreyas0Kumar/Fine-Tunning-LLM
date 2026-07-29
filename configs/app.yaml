@@ -1,14 +1,53 @@
 # configs/app.yaml
 model:
   base_id: "microsoft/Phi-3.5-mini-instruct"
-  lora_adapter_dir: ""  # your LoRA output dir
-  max_new_tokens: 128
+  lora_adapter_dir: "outputs/oracc-lora"  # set by train/finetune_lora.py
+  max_new_tokens: 256
   temperature: 0.0
 
 paths:
-  hf_dataset_dir: "./processed_oracc"  # created by oracc-dataset-prep.py
+  vrt_dir: "./oracc_files"
+  data_dir: "./data"                       # created by data_prep.build_dataset
+  hf_dataset_dir: "./data/instructions/hf" # instruction DatasetDict
+  corpus_jsonl: "./data/corpus.jsonl"      # rich sentence records for RAG
   index_dir: "./oracc_index"
 
 retrieval:
+  backend: "faiss"          # "faiss" (local, zero-infra) or "qdrant" (vector service)
   embed_model: "sentence-transformers/all-MiniLM-L6-v2"
   top_k: 30
+  faiss_weight: 0.35
+  bm25_weight: 0.65
+
+qdrant:
+  url: "http://localhost:6333"
+  collection: "oracc"
+  # gRPC is faster but HTTP is more portable on Windows; keep HTTP by default.
+  prefer_grpc: false
+
+telemetry:
+  enabled: true
+  port: 9108              # Prometheus scrapes /metrics on this port
+
+# Fine-tuning. Defaults are portable: on a CUDA box these load 4-bit QLoRA on the
+# base_id above; with no GPU, set base_id to a small model (e.g.
+# HuggingFaceTB/SmolLM2-360M-Instruct) so a smoke run is feasible on CPU.
+train:
+  output_dir: "outputs/oracc-lora"
+  epochs: 1
+  learning_rate: 2.0e-4
+  per_device_batch_size: 2
+  grad_accum: 8
+  max_seq_len: 1024
+  warmup_ratio: 0.03
+  weight_decay: 0.0
+  logging_steps: 20
+  save_steps: 500
+  eval_steps: 500
+  lora_r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  # target modules auto-detected per architecture when null
+  target_modules: null
+  # cap training examples per task (null = use all)
+  max_per_task: null

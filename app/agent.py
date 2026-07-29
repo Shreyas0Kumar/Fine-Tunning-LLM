@@ -1,10 +1,21 @@
-from typing import List, Tuple, Iterable
-import re, html
+import html
+import re
 import unicodedata
-from .chains import translate_chain, morph_chain, format_docs
+from typing import Iterable, List, Tuple
+
+from . import telemetry
+from .chains import format_docs, get_morph_chain, get_translate_chain
 from .tools import get_retriever
 
-retriever = get_retriever()
+# Lazily initialised on first query so importing the router stays cheap.
+_retriever = None
+
+
+def _get_retriever():
+    global _retriever
+    if _retriever is None:
+        _retriever = get_retriever()
+    return _retriever
 
 # ---------------- routing heuristics ----------------
 def _looks_like_morph(text: str) -> bool:
@@ -197,22 +208,34 @@ def _format_morph_result(query: str, text: str) -> str:
     return header + _tidy(text)
 
 # ---------------- main router ----------------
+def _classify(text: str) -> str:
+    if _looks_like_morph(text):
+        return "morphology"
+    if _looks_like_catalog(text):
+        return "catalog"
+    return "translation"
+
+
 def oracc_assist(user_input: str, chat_history: List[Tuple[str, str]] | None = None) -> str:
-    if _looks_like_morph(user_input):
-        out = morph_chain.invoke({"input": user_input})
-        return _format_morph_result(user_input, out)
+    task = _classify(user_input)
+    with telemetry.track(task) as rec:
+        if task == "morphology":
+            out = get_morph_chain().invoke({"input": user_input})
+            return _format_morph_result(user_input, out)
 
-    if _looks_like_catalog(user_input):
-        focus = _extract_focus_terms(user_input)
-        expanded = _expand_variants(focus)
-        query_for_ret = " ".join(expanded) if expanded else user_input
-        docs = retriever.invoke(query_for_ret)
-        ranked = _rank_hits(docs, expanded if expanded else [query_for_ret])
-        return _format_catalog_results(user_input, ranked)
+        if task == "catalog":
+            focus = _extract_focus_terms(user_input)
+            expanded = _expand_variants(focus)
+            query_for_ret = " ".join(expanded) if expanded else user_input
+            docs = _get_retriever().invoke(query_for_ret)
+            rec.docs = len(docs)
+            ranked = _rank_hits(docs, expanded if expanded else [query_for_ret])
+            return _format_catalog_results(user_input, ranked)
 
-    # default → Translation with retrieved context
-    docs = retriever.invoke(user_input)
-    context = format_docs(docs)
-    out = translate_chain.invoke({"context": context, "input": user_input})
-    return _format_translation_result(user_input, out)
+        # default → Translation with retrieved context
+        docs = _get_retriever().invoke(user_input)
+        rec.docs = len(docs)
+        context = format_docs(docs)
+        out = get_translate_chain().invoke({"context": context, "input": user_input})
+        return _format_translation_result(user_input, out)
 

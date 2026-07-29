@@ -41,21 +41,29 @@ wandb/
 
 # Training outputs and checkpoints
 fine_tuned_*/
+outputs/
+results/
 *.pt
 *.bin
 *.pth
 checkpoint-*/
 runs/
 
-# Dataset files - raw and processed
+# Generated data & caches
+data/
+.hf_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Dataset files - raw and generated
 oracc_files/
-processed_oracc/
 oracc_index/
-oracc_instructions/
 *.vrt
 *.json
 *.jsonl
 *.csv
+# but keep committed config JSON the broad *.json rule would otherwise drop
+!ops/grafana/dashboards/oracc.json
 
 # Configuration files with sensitive information
 config.yaml
@@ -65,6 +73,7 @@ oracc_config.yaml
 .ipynb_checkpoints
 
 # OS specific
+*.stackdump
 .DS_Store
 .DS_Store?
 ._*

@@ -1,9 +1,13 @@
-import os, glob, yaml, torch
-from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
-from peft import PeftModel
-from langchain_huggingface import HuggingFacePipeline
-from langchain_core.prompts import ChatPromptTemplate
+import glob
+import os
+
+import yaml
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+
+# NOTE: torch / transformers / peft are imported lazily inside load_llm() so that
+# importing this module (for routing, retrieval, telemetry or tests) does not pull
+# the multi-GB ML stack.
 
 CFG_PATH = "./configs/app.yaml"
 
@@ -25,6 +29,10 @@ def _resolve_adapter_dir(root_dir: str | None):
     return None
 
 def load_llm():
+    from langchain_huggingface import HuggingFacePipeline
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer, pipeline
+
     cfg = load_cfg()
     base_id = cfg["model"]["base_id"]
     lora_dir_cfg = cfg["model"].get("lora_adapter_dir", "")
@@ -68,8 +76,20 @@ def load_llm():
     return HuggingFacePipeline(pipeline=gen)
 
 
-llm = load_llm()
 parser = StrOutputParser()
+
+# The LLM is heavy (multi-GB download + load). Load it lazily so that importing
+# this module for retrieval, evaluation or unit tests does NOT pull the model.
+_LLM = None
+_CHAINS: dict = {}
+
+
+def get_llm():
+    global _LLM
+    if _LLM is None:
+        _LLM = load_llm()
+    return _LLM
+
 
 def format_docs(docs):
     return "\n\n".join(f"[{i+1}] {d.page_content}" for i, d in enumerate(docs))
@@ -85,7 +105,6 @@ translate_prompt = ChatPromptTemplate.from_messages([
      "No commentary."),
     ("human", "Context (optional):\n{context}\n\nText:\n{input}")
 ])
-translate_chain = (translate_prompt | llm | parser)
 
 # --- Morphology tagging (TSV ONLY) ---
 morph_prompt = ChatPromptTemplate.from_messages([
@@ -95,7 +114,6 @@ morph_prompt = ChatPromptTemplate.from_messages([
      "Rules: 1) ONE token per line; 2) If FEATS unknown, write 'NA'; 3) Output TSV ONLY, no explanations."),
     ("human", "Text:\n{input}")
 ])
-morph_chain = (morph_prompt | llm | parser)
 
 summary_prompt = ChatPromptTemplate.from_messages([
     ("system",
@@ -103,4 +121,22 @@ summary_prompt = ChatPromptTemplate.from_messages([
      "Use context if provided. Keep under 4 sentences."),
     ("human", "Context:\n{context}\n\nTablet text:\n{input}")
 ])
-summary_chain = (summary_prompt | llm | parser)
+
+
+# --- lazily-built chains (cached; each triggers get_llm() on first use) ---
+def _chain(name: str, prompt):
+    if name not in _CHAINS:
+        _CHAINS[name] = prompt | get_llm() | parser
+    return _CHAINS[name]
+
+
+def get_translate_chain():
+    return _chain("translate", translate_prompt)
+
+
+def get_morph_chain():
+    return _chain("morph", morph_prompt)
+
+
+def get_summary_chain():
+    return _chain("summary", summary_prompt)

@@ -1,42 +1,59 @@
-import yaml
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import FAISS
+# BM25 + Ensemble
+from langchain.retrievers import EnsembleRetriever
+from langchain_community.retrievers import BM25Retriever
 from langchain_core.tools import tool
 
-# BM25 + Ensemble
-from langchain_community.retrievers import BM25Retriever
-from langchain.retrievers import EnsembleRetriever
+from . import vectorstore as vstore
+from .chains import format_docs, get_morph_chain, get_summary_chain, get_translate_chain
 
-from .chains import translate_chain, morph_chain, summary_chain, format_docs
+load_cfg = vstore.load_cfg
 
-CFG_PATH = "./configs/app.yaml"
+# BM25 works on an in-memory doc list; cache it so we build it once per process.
+_BM25_DOCS = None
 
-def load_cfg():
-    with open(CFG_PATH, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
 
-def get_retriever():
+def _bm25_docs(cfg):
+    global _BM25_DOCS
+    if _BM25_DOCS is None:
+        _BM25_DOCS = vstore.load_corpus_documents(cfg)
+    return _BM25_DOCS
+
+
+def get_retriever(filters: dict | None = None):
+    """Backend-aware hybrid retriever.
+
+    * No filters -> hybrid ensemble (dense + BM25), weights from config.
+    * With filters -> dense-only using the vector DB's native payload filter
+      (Qdrant) or metadata filter (FAISS); keeps filtering correct and fast.
+    * Qdrant unreachable -> transparent fallback to the local FAISS index.
+    """
     cfg = load_cfg()
-    index_dir = cfg["paths"]["index_dir"]
-    embed_model = cfg["retrieval"]["embed_model"]
+    backend = cfg["retrieval"].get("backend", "faiss")
     top_k = cfg["retrieval"]["top_k"]
+    faiss_w = cfg["retrieval"].get("faiss_weight", 0.35)
+    bm25_w = cfg["retrieval"].get("bm25_weight", 0.65)
 
-    embeddings = HuggingFaceEmbeddings(model_name=embed_model)
-    vs = FAISS.load_local(index_dir, embeddings, allow_dangerous_deserialization=True)
+    try:
+        vs = vstore.load_vectorstore(cfg, backend)
+    except Exception as e:
+        if backend == "qdrant":
+            print(f"[tools] Qdrant unavailable ({e}); falling back to FAISS.")
+            backend = "faiss"
+            vs = vstore.load_vectorstore(cfg, "faiss")
+        else:
+            raise
 
-    # Semantic retriever
-    faiss_ret = vs.as_retriever(search_kwargs={"k": top_k})
+    dense = vstore.dense_retriever(vs, cfg, top_k, filters, backend)
+    if filters:
+        return dense  # native DB filtering; hybrid not meaningful under a hard filter
 
-    # Keyword retriever (BM25) built from the same stored docs
-    all_docs = list(getattr(vs.docstore, "_dict", {}).values())
-    if not all_docs:
-        return faiss_ret
+    try:
+        bm25 = BM25Retriever.from_documents(_bm25_docs(cfg))
+        bm25.k = top_k
+    except Exception:
+        return dense
 
-    bm25 = BM25Retriever.from_documents(all_docs)
-    bm25.k = top_k
-
-    # Combine (weights can be tuned; names get a bump from BM25)
-    return EnsembleRetriever(retrievers=[faiss_ret, bm25], weights=[0.35, 0.65])
+    return EnsembleRetriever(retrievers=[dense, bm25], weights=[faiss_w, bm25_w])
 
 # Tools below can stay unchanged; they call get_retriever() lazily.
 retriever = None
@@ -51,13 +68,13 @@ def translate_text(text: str) -> str:
     _ensure_retriever()
     docs = retriever.invoke(text)
     ctx = format_docs(docs)
-    return translate_chain.invoke({"context": ctx, "input": text})
+    return get_translate_chain().invoke({"context": ctx, "input": text})
 
 
 @tool("morph_tag", return_direct=False)
 def morph_tag(text: str) -> str:
     """Morphologically tag a transliteration in TSV format (LEMMA|POS|FEATS per token)."""
-    return morph_chain.invoke({"input": text})
+    return get_morph_chain().invoke({"input": text})
 
 
 @tool("catalog_search", return_direct=False)
@@ -66,7 +83,7 @@ def catalog_search(query: str) -> str:
     _ensure_retriever()
     docs = retriever.invoke(query)
     ctx = format_docs(docs)
-    return summary_chain.invoke({"context": ctx, "input": query})
+    return get_summary_chain().invoke({"context": ctx, "input": query})
 
 
 TOOLS = [translate_text, morph_tag, catalog_search]
