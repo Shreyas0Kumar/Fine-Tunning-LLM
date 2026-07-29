@@ -39,18 +39,24 @@ def load_cfg() -> dict:
 # helpers
 # --------------------------------------------------------------------------- #
 def _default_target_modules(model) -> List[str]:
-    """Pick sensible LoRA target modules for common decoder architectures."""
+    """Pick sensible LoRA target modules for common decoder architectures.
+
+    Matches attention and MLP projections independently, because architectures
+    mix conventions: Phi-3/3.5 packs attention into ``qkv_proj`` and the MLP into
+    ``gate_up_proj`` while still using Llama-style ``o_proj``/``down_proj``. An
+    earlier version scanned one flat Llama-shaped list and returned as soon as it
+    matched anything, so Phi-3.5 silently trained only ``o_proj`` + ``down_proj``
+    -- no query/key/value adaptation at all, which is where LoRA does most of its
+    work.
+    """
     names = {n.split(".")[-1] for n, _ in model.named_modules()}
-    preferred = ["q_proj", "k_proj", "v_proj", "o_proj",
-                 "gate_proj", "up_proj", "down_proj"]
-    found = [p for p in preferred if p in names]
+    attn = ["q_proj", "k_proj", "v_proj", "qkv_proj", "Wqkv",
+            "o_proj", "out_proj"]
+    mlp = ["gate_proj", "up_proj", "gate_up_proj", "down_proj", "fc1", "fc2"]
+
+    found = [n for n in attn if n in names] + [n for n in mlp if n in names]
     if found:
         return found
-    # Phi-3 packs attention as qkv_proj / gate_up_proj
-    for alt in (["qkv_proj", "o_proj", "gate_up_proj", "down_proj"],
-                ["Wqkv", "out_proj", "fc1", "fc2"]):
-        if all(a in names for a in alt[:2]):
-            return [a for a in alt if a in names]
     return ["q_proj", "v_proj"]
 
 
@@ -236,7 +242,7 @@ def main() -> None:
     from transformers import DataCollatorForLanguageModeling, Trainer
     collator = DataCollatorForLanguageModeling(tok, mlm=False)
 
-    targs = TrainingArguments(
+    targ_kwargs = dict(
         output_dir=args.output_dir,
         num_train_epochs=args.epochs if not args.smoke else 1,
         per_device_train_batch_size=args.batch_size,
@@ -249,15 +255,35 @@ def main() -> None:
         save_total_limit=2,
         bf16=plan["bf16"],
         fp16=plan["fp16"],
-        # Examples vary from ~100 to >1000 tokens; batching similar lengths
-        # together cuts padded-token waste substantially.
-        group_by_length=True,
-        dataloader_num_workers=2,
         report_to="none",
         max_steps=8 if args.smoke else -1,
-        eval_strategy="steps" if eval_tok is not None else "no",
         eval_steps=tcfg["eval_steps"],
     )
+
+    # TrainingArguments has churned across transformers majors: `eval_strategy`
+    # was `evaluation_strategy` before 4.46, and `group_by_length` was dropped in
+    # 5.x. Probe the signature so one script runs on whatever the environment
+    # (Colab installs the latest) happens to ship.
+    import inspect
+    supported = set(inspect.signature(TrainingArguments.__init__).parameters)
+
+    eval_mode = "steps" if eval_tok is not None else "no"
+    if "eval_strategy" in supported:
+        targ_kwargs["eval_strategy"] = eval_mode
+    elif "evaluation_strategy" in supported:
+        targ_kwargs["evaluation_strategy"] = eval_mode
+
+    # Examples run from ~100 to >1000 tokens, so length-sorted batching saves a
+    # lot of padded-token compute. Nice-to-have, not load-bearing — skip it
+    # silently where the installed version no longer offers it.
+    for opt, val in (("group_by_length", True), ("dataloader_num_workers", 2)):
+        if opt in supported:
+            targ_kwargs[opt] = val
+        else:
+            print(f"[train] note: TrainingArguments has no '{opt}' in "
+                  f"transformers {__import__('transformers').__version__}; skipping")
+
+    targs = TrainingArguments(**targ_kwargs)
 
     trainer = Trainer(
         model=model, args=targs,
